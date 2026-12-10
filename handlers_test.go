@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 const testCode = "Ab3xY9q"
@@ -126,6 +128,37 @@ func TestRedirect(t *testing.T) {
 			}
 			if got := rec.Header().Get("Location"); got != tc.wantLocation {
 				t.Errorf("Location = %q, want %q", got, tc.wantLocation)
+			}
+		})
+	}
+}
+
+func TestMetricsCountRequests(t *testing.T) {
+	tests := []struct {
+		name     string
+		method   string
+		path     string
+		body     string
+		storeErr error
+		handler  string
+		code     string
+	}{
+		{"create", http.MethodPost, "/api/links", `{"url": "https://example.com/a"}`, nil, "create", "201"},
+		{"redirect not found", http.MethodGet, "/zzzzzzz", "", nil, "redirect", "404"},
+		{"redirect database error", http.MethodGet, "/" + testCode, "", errDatabase, "redirect", "500"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			counter := requestsTotal.WithLabelValues(tc.handler, tc.code)
+			before := testutil.ToFloat64(counter)
+
+			store := &fakeStore{links: map[string]string{}, err: tc.storeErr}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			newTestMux(store).ServeHTTP(httptest.NewRecorder(), req)
+
+			if got := testutil.ToFloat64(counter); got != before+1 {
+				t.Errorf("http_requests_total{handler=%q, code=%q} = %v, want %v", tc.handler, tc.code, got, before+1)
 			}
 		})
 	}

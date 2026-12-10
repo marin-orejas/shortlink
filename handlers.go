@@ -6,11 +6,33 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 const (
 	maxBodyBytes = 4 << 10
 	maxURLLength = 2048
+)
+
+var (
+	requestsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "http_requests_total",
+			Help: "HTTP requests by handler and status code.",
+		},
+		[]string{"handler", "code"},
+	)
+	requestDuration = promauto.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "http_request_duration_seconds",
+			Help:    "HTTP request duration by handler.",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"handler"},
+	)
 )
 
 type createRequest struct {
@@ -26,8 +48,16 @@ type api struct {
 }
 
 func (a *api) register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/links", a.create)
-	mux.HandleFunc("GET /{code}", a.redirect)
+	mux.Handle("POST /api/links", instrument("create", a.create))
+	mux.Handle("GET /{code}", instrument("redirect", a.redirect))
+}
+
+func instrument(name string, next http.HandlerFunc) http.Handler {
+	labels := prometheus.Labels{"handler": name}
+	return promhttp.InstrumentHandlerCounter(
+		requestsTotal.MustCurryWith(labels),
+		promhttp.InstrumentHandlerDuration(requestDuration.MustCurryWith(labels), next),
+	)
 }
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {
